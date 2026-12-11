@@ -7,6 +7,8 @@ export interface SeitenQuelle {
   key: string;
   datei: string;
   seite: number;
+  /** Die ausgewählte Originaldatei (für die nummerierte PDF) */
+  original: File;
   bild: () => Promise<Blob>;
 }
 
@@ -55,6 +57,7 @@ export async function seitenAuflisten(dateien: File[]): Promise<SeitenQuelle[]> 
           key: `${f.name}|${f.size}|${n}`,
           datei: f.name,
           seite: n,
+          original: f,
           bild: async () => {
             const page = await (await pdfOeffnen(f)).getPage(n);
             const basis = page.getViewport({ scale: 1 });
@@ -77,6 +80,7 @@ export async function seitenAuflisten(dateien: File[]): Promise<SeitenQuelle[]> 
         key: `${f.name}|${f.size}|1`,
         datei: f.name,
         seite: 1,
+        original: f,
         bild: async () => {
           const bmp = await createImageBitmap(f);
           const scale = Math.min(1, MAX_KANTE / Math.max(bmp.width, bmp.height));
