@@ -7,9 +7,10 @@ import { excelBauen } from "@/lib/excel";
 import { type SeitenQuelle, seitenAuflisten } from "@/lib/seiten";
 import { SPALTEN, type Uebersprungen, type Zeile, zeileBauen } from "@/lib/zeilen";
 import { type Veranstaltung, veranstaltungText } from "@/lib/zuordnung";
-import { direktApi, MODELL_SPEICHER, MODELLE, SCHLUESSEL_SPEICHER, schluessel } from "@/lib/direkt";
+import { direktApi, MODELL_SPEICHER, MODELLE, modell as gewaehltesModell, schluessel, schluesselSpeicher } from "@/lib/direkt";
+import { istGemini } from "@/lib/gemini";
 
-/** GitHub-Pages-Version: kein Server, Aufrufe gehen direkt vom Browser an Claude. */
+/** GitHub-Pages-Version: kein Server, Aufrufe gehen direkt vom Browser an Claude bzw. Gemini. */
 const NUR_BROWSER = process.env.NEXT_PUBLIC_NUR_BROWSER === "1";
 const api = (url: string, init?: RequestInit) => (NUR_BROWSER ? direktApi(url, init) : fetch(url, init));
 
@@ -68,6 +69,12 @@ async function parallel<T>(items: T[], n: number, fn: (x: T) => Promise<void>, s
 }
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Grober Preis pro Bogen bei sofortiger Auswertung; in der Server-Version immer Claude Opus. */
+function centProBogen() {
+  if (!NUR_BROWSER) return 2;
+  return MODELLE.find((m) => m.id === gewaehltesModell())?.cent ?? 2;
+}
 
 function dollar(cent: number) {
   return (cent / 100).toLocaleString("de-DE", { style: "currency", currency: "USD" });
@@ -497,7 +504,7 @@ export default function Startseite() {
               <div>
                 <h3>Sofort</h3>
                 <p className="leise">Für Tests und kleine Mengen (bis etwa 100 Seiten). Ergebnis nach wenigen Minuten, Fenster offen lassen.</p>
-                <p className="leise">Kosten ca. {dollar(nOffen * 2)} (Erfahrungswert)</p>
+                <p className="leise">Kosten ca. {dollar(nOffen * centProBogen())} (Erfahrungswert)</p>
                 <button className="haupt" onClick={() => sofortAuswerten()} disabled={beschaeftigt || !nOffen}>Sofort auswerten</button>
               </div>
               {!NUR_BROWSER && <div>
@@ -550,34 +557,47 @@ function SchluesselKarte() {
   const [gespeichert, setGespeichert] = useState(false);
   const [modell, setModell] = useState(MODELLE[0].id);
   useEffect(() => {
-    setGespeichert(!!schluessel());
-    try { setModell(localStorage.getItem(MODELL_SPEICHER) || MODELLE[0].id); } catch {}
+    const m = gewaehltesModell();
+    setModell(m);
+    setGespeichert(!!schluessel(m));
   }, []);
+  const gemini = istGemini(modell);
+  const passt = gemini ? wert.trim().length > 20 : wert.trim().startsWith("sk-");
   return (
     <section className="karte">
       <h2>API-Schlüssel und Modell</h2>
       <label htmlFor="modell" style={{ marginTop: 0 }}>Modell</label>
       <select id="modell" value={modell} style={{ marginBottom: 12 }}
-        onChange={(e) => { setModell(e.target.value); try { localStorage.setItem(MODELL_SPEICHER, e.target.value); } catch {} }}>
+        onChange={(e) => {
+          const m = e.target.value;
+          setModell(m);
+          try { localStorage.setItem(MODELL_SPEICHER, m); } catch {}
+          setGespeichert(!!schluessel(m));
+          setWert("");
+        }}>
         {MODELLE.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select>
       {gespeichert ? (
         <div className="reihe">
-          <span className="gut">Schlüssel ist in diesem Browser gespeichert.</span>
-          <button onClick={() => { try { localStorage.removeItem(SCHLUESSEL_SPEICHER); } catch {} setGespeichert(false); }}>
+          <span className="gut">{gemini ? "Gemini-Schlüssel" : "Anthropic-Schlüssel"} ist in diesem Browser gespeichert.</span>
+          <button onClick={() => { try { localStorage.removeItem(schluesselSpeicher(modell)); } catch {} setGespeichert(false); }}>
             Schlüssel entfernen
           </button>
         </div>
       ) : (
         <>
           <p className="leise" style={{ marginTop: 0 }}>
-            Testversion ohne Server: Der Schlüssel aus der Anthropic Console wird nur in diesem Browser gespeichert und
-            direkt an Anthropic geschickt. Nur auf dem eigenen Rechner verwenden.
+            {gemini
+              ? "Für Gemini wird ein Schlüssel aus Google AI Studio (aistudio.google.com/apikey) gebraucht."
+              : "Für Claude wird ein Schlüssel aus der Anthropic Console gebraucht."}{" "}
+            Testversion ohne Server: Der Schlüssel wird nur in diesem Browser gespeichert und direkt an{" "}
+            {gemini ? "Google" : "Anthropic"} geschickt. Nur auf dem eigenen Rechner verwenden.
           </p>
           <div className="reihe">
-            <input type="password" placeholder="sk-ant-…" value={wert} onChange={(e) => setWert(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
-            <button className="haupt" disabled={!wert.trim().startsWith("sk-")}
-              onClick={() => { try { localStorage.setItem(SCHLUESSEL_SPEICHER, wert.trim()); } catch {} setWert(""); setGespeichert(true); }}>
+            <input type="password" placeholder={gemini ? "Gemini-API-Schlüssel" : "sk-ant-…"} value={wert}
+              onChange={(e) => setWert(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
+            <button className="haupt" disabled={!passt}
+              onClick={() => { try { localStorage.setItem(schluesselSpeicher(modell), wert.trim()); } catch {} setWert(""); setGespeichert(true); }}>
               Speichern
             </button>
           </div>

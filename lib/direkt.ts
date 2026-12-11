@@ -4,6 +4,7 @@
 // Bilder bleiben im Arbeitsspeicher und gehen direkt mit der Anfrage mit; kein Sammelauftrag.
 import Anthropic from "@anthropic-ai/sdk";
 import { antwortAuswerten, baueAnfrage } from "./anfrage";
+import { geminiAuswerten, istGemini } from "./gemini";
 
 const bilder = new Map<string, string>(); // lokale ID -> Base64-JPEG
 let zaehler = 0;
@@ -16,13 +17,18 @@ async function base64(blob: Blob): Promise<string> {
 }
 
 export const SCHLUESSEL_SPEICHER = "fragebogen-api-key";
+export const GEMINI_SCHLUESSEL_SPEICHER = "fragebogen-gemini-key";
 export const MODELL_SPEICHER = "fragebogen-modell";
+/** cent: grober Preis pro Bogen bei sofortiger Auswertung (für die Kostenschätzung). */
 export const MODELLE = [
-  { id: "claude-opus-5-5", name: "Opus 5.5 (genaueste, ca. 2 Cent pro Bogen)" },
-  { id: "claude-sonnet-5-5", name: "Sonnet 5.5 (ca. 1 Cent pro Bogen)" },
-  { id: "claude-haiku-5-5", name: "Haiku 5.5 (günstigste, unter 0,1 Cent pro Bogen)" },
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5 (genaueste, ca. 2 Cent pro Bogen)", cent: 2 },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5 (ca. 1 Cent pro Bogen)", cent: 1 },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5 (günstigste Claude-Stufe, ungenau)", cent: 0.1 },
+  { id: "gemini-3.8-flash", name: "Google Gemini 3.8 Flash (Test, ca. 0,6 Cent pro Bogen)", cent: 0.6 },
+  { id: "gemini-3.6-flash", name: "Google Gemini 3.6 Flash (Test, Vorgänger, gleicher Preis)", cent: 0.6 },
+  { id: "gemini-3.5-flash-lite", name: "Google Gemini 3.5 Flash-Lite (Test, ca. 0,2 Cent pro Bogen)", cent: 0.2 },
 ];
-function modell(): string {
+export function modell(): string {
   try {
     const m = localStorage.getItem(MODELL_SPEICHER);
     return MODELLE.some((x) => x.id === m) ? m! : MODELLE[0].id;
@@ -31,9 +37,14 @@ function modell(): string {
   }
 }
 
-export function schluessel(): string {
+/** Speicherort des Schlüssels für den Anbieter des Modells (Anthropic oder Google). */
+export function schluesselSpeicher(m: string = modell()) {
+  return istGemini(m) ? GEMINI_SCHLUESSEL_SPEICHER : SCHLUESSEL_SPEICHER;
+}
+
+export function schluessel(m: string = modell()): string {
   try {
-    return localStorage.getItem(SCHLUESSEL_SPEICHER) ?? "";
+    return localStorage.getItem(schluesselSpeicher(m)) ?? "";
   } catch {
     return "";
   }
@@ -77,8 +88,12 @@ export async function direktApi(url: string, init?: RequestInit): Promise<Respon
           wiederholbar: false,
         });
       }
+      const m = modell();
+      if (istGemini(m)) {
+        const { status, ...ergebnis } = await geminiAuswerten(daten, m, schluessel(m));
+        return antwort(ergebnis, status ?? 200);
+      }
       try {
-        const m = modell();
         // Haiku hat keine serverseitige Ausweich-Option bei Ablehnungen
         const msg = m.includes("haiku")
           ? await client().messages.create(baueAnfrage({ base64: daten }, m, "low"))
