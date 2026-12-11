@@ -5,7 +5,7 @@ import { SPALTEN, type Uebersprungen, type Zeile } from "./zeilen";
 const GELB: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF2A8" } };
 const GRAU: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE8E8E8" } };
 
-export async function excelBauen(zeilen: Zeile[], uebersprungen: Uebersprungen[], startId: number | null): Promise<Blob> {
+export async function excelBauen(zeilen: Zeile[], uebersprungen: Uebersprungen[], startId: number | null, modell = ""): Promise<Blob> {
   const wb = new ExcelJS.Workbook();
   wb.creator = "Fragebogen-App";
   wb.created = new Date();
@@ -64,6 +64,7 @@ export async function excelBauen(zeilen: Zeile[], uebersprungen: Uebersprungen[]
     ["Ausgewertete Bögen", zeilen.length],
     ["Davon zu prüfen", pruefAnzahl],
     ["Nicht ausgewertete Seiten", uebersprungen.length],
+    ...(modell ? [["Gelesen mit", modell]] : []),
     [],
     ["Gelbe Zellen", "Hier war die Lesart unsicher. Bitte mit dem Papierbogen vergleichen (Datei und Seite stehen rechts)."],
     ["Spalten A bis Q", "Entsprechen der Eingabetabelle und können dort direkt eingefügt werden."],

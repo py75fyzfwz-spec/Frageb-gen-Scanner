@@ -20,6 +20,8 @@ interface Seite {
   seite: number;
   fileId?: string;
   ergebnis?: Ergebnis;
+  /** Welches Modell die Seite gelesen hat (nur Testversion). */
+  modell?: string;
 }
 
 interface Auftrag {
@@ -148,6 +150,13 @@ export default function Startseite() {
     return { zeilen, uebersprungen };
   }, [seiten, codebuch, festeVeranstaltung]);
   const zuPruefen = zeilen.filter((z) => z.pruefen.length).length;
+  /** Welche Modelle die Ergebnisse gelesen haben, z. B. "gemini-3.8-flash (109 Seiten)". */
+  const modellText = useMemo(() => {
+    if (!NUR_BROWSER) return "";
+    const anzahl = new Map<string, number>();
+    for (const s of seiten) if (s.ergebnis?.ok) anzahl.set(s.modell ?? "unbekannt (vor dem 11.12.2026)", (anzahl.get(s.modell ?? "unbekannt (vor dem 11.12.2026)") ?? 0) + 1);
+    return [...anzahl].map(([m, n]) => `${m} (${n} Seiten)`).join(", ");
+  }, [seiten]);
 
   // ---- Schritt 1: Dateien auswählen
   async function dateienGewaehlt(liste: File[]) {
@@ -251,7 +260,7 @@ export default function Startseite() {
           if (ergebnis.ok || !ergebnis.wiederholbar) break;
           await pause(3000 * (versuch + 1));
         }
-        seiteSetzen(s.key, { ergebnis });
+        seiteSetzen(s.key, { ergebnis, modell: NUR_BROWSER ? gewaehltesModell() : undefined });
         setFortschritt({ fertig: ++fertig, gesamt: todo.length });
       },
       () => abbrechen.current,
@@ -325,7 +334,7 @@ export default function Startseite() {
     setTaetigkeit("Excel-Datei wird erstellt …");
     try {
       const start = auftrag.startId.trim() ? parseInt(auftrag.startId, 10) : null;
-      const blob = await excelBauen(zeilen, uebersprungen, Number.isFinite(start) ? start : null);
+      const blob = await excelBauen(zeilen, uebersprungen, Number.isFinite(start) ? start : null, modellText);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `fragebogen-auswertung-${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -524,6 +533,7 @@ export default function Startseite() {
           <strong>{zeilen.length}</strong> Bögen ausgewertet
           {zuPruefen > 0 && <>, davon <strong>{zuPruefen}</strong> mit gelb markierten Feldern zum Nachprüfen</>}
           {uebersprungen.length > 0 && <>; <span className="fehler">{uebersprungen.length} Seiten ohne Ergebnis</span></>}.
+          {modellText && <><br /><span className="leise">Gelesen mit: {modellText}</span></>}
         </p>
         <div className="reihe">
           <button className="haupt" onClick={excelHerunterladen} disabled={beschaeftigt || !zeilen.length}>Excel herunterladen</button>
