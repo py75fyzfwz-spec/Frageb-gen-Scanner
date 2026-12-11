@@ -1,6 +1,7 @@
 // Baut die Excel-Datei im Browser.
 import ExcelJS from "exceljs";
 import { SPALTEN, type Uebersprungen, type Zeile } from "./zeilen";
+import { idText } from "./tabelle";
 
 const GELB: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF2A8" } };
 const GRAU: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE8E8E8" } };
@@ -20,7 +21,7 @@ export async function excelBauen(zeilen: Zeile[], uebersprungen: Uebersprungen[]
   });
 
   zeilen.forEach((z, i) => {
-    const id = startId != null ? String(startId + i) : null;
+    const id = startId != null ? idText(startId + i) : null;
     z.werte.ID = id;
     const row = ws.addRow([
       ...SPALTEN.map((s) => z.werte[s]),

@@ -9,6 +9,7 @@ import { SPALTEN, type Uebersprungen, type Zeile, zeileBauen } from "@/lib/zeile
 import { type Veranstaltung, veranstaltungText } from "@/lib/zuordnung";
 import { direktApi, MODELL_SPEICHER, MODELLE, modell as gewaehltesModell, schluessel, schluesselSpeicher } from "@/lib/direkt";
 import { istGemini } from "@/lib/gemini";
+import { idText, type TabellenStand, tabelleErgaenzen, tabelleLesen } from "@/lib/tabelle";
 
 /** GitHub-Pages-Version: kein Server, Aufrufe gehen direkt vom Browser an Claude bzw. Gemini. */
 const NUR_BROWSER = process.env.NEXT_PUBLIC_NUR_BROWSER === "1";
@@ -82,6 +83,9 @@ export default function Startseite() {
   const [codebuch, setCodebuch] = useState<Veranstaltung[]>(standardCodebuch as Veranstaltung[]);
   const [eigenesCodebuch, setEigenesCodebuch] = useState(false);
   const quellen = useRef(new Map<string, SeitenQuelle>());
+  /** Bisherige Eingabetabelle, an die die neuen Bögen angehängt werden (nur im Arbeitsspeicher) */
+  const alteTabelle = useRef<File | null>(null);
+  const [tabellenStand, setTabellenStand] = useState<(TabellenStand & { name: string }) | null>(null);
   const [quellenAnzahl, setQuellenAnzahl] = useState(0);
   const [taetigkeit, setTaetigkeit] = useState<string | null>(null);
   const [fortschritt, setFortschritt] = useState<{ fertig: number; gesamt: number } | null>(null);
@@ -328,21 +332,92 @@ export default function Startseite() {
     return () => clearInterval(t);
   }, [auftrag.batchId, batchPruefen]);
 
+  // ---- Bisherige Eingabetabelle
+  async function tabelleGewaehlt(f: File | undefined) {
+    if (!f) return;
+    setMeldung(null);
+    try {
+      const stand = await tabelleLesen(f);
+      alteTabelle.current = f;
+      setTabellenStand({ ...stand, name: f.name });
+      aendern((a) => ({ ...a, startId: String(stand.hoechsteId + 1) }));
+    } catch (e) {
+      setMeldung({ text: "Tabelle konnte nicht gelesen werden: " + (e instanceof Error ? e.message : e), art: "fehler" });
+    }
+  }
+
+  const startNummer = auftrag.startId.trim() ? parseInt(auftrag.startId, 10) : NaN;
+  const hatStart = Number.isFinite(startNummer);
+
+  function herunterladen(blob: Blob, name: string) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  }
+
   // ---- Schritt 4: Excel
   async function excelHerunterladen() {
     setTaetigkeit("Excel-Datei wird erstellt …");
     try {
-      const start = auftrag.startId.trim() ? parseInt(auftrag.startId, 10) : null;
-      const blob = await excelBauen(zeilen, uebersprungen, Number.isFinite(start) ? start : null, modellText);
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `fragebogen-auswertung-${new Date().toISOString().slice(0, 10)}.xlsx`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+      const datum = new Date().toISOString().slice(0, 10);
+      if (alteTabelle.current) {
+        if (!hatStart) throw new Error("Bitte eine erste ID eintragen.");
+        const blob = await tabelleErgaenzen(alteTabelle.current, zeilen, startNummer, uebersprungen);
+        herunterladen(blob, alteTabelle.current.name.replace(/(\.xlsx)?$/i, ` ergänzt ${datum}.xlsx`));
+      } else {
+        const blob = await excelBauen(zeilen, uebersprungen, hatStart ? startNummer : null, modellText);
+        herunterladen(blob, `fragebogen-auswertung-${datum}.xlsx`);
+      }
     } catch (e) {
       setMeldung({ text: "Excel konnte nicht erstellt werden: " + (e instanceof Error ? e.message : e), art: "fehler" });
     } finally {
       setTaetigkeit(null);
+    }
+  }
+
+  // ---- Schritt 4b: Scans mit aufgestempelter ID
+  async function pdfHerunterladen() {
+    if (!hatStart) return;
+    // gleiche Reihenfolge wie die Zeilen der Excel
+    const proDatei = new Map<string, { original: File; ids: Map<number, string> }>();
+    let i = 0;
+    const fehlt = new Set<string>();
+    for (const s of seiten) {
+      if (!s.ergebnis?.ok || !s.ergebnis.daten.ist_fragebogen) continue;
+      const id = idText(startNummer + i++);
+      const q = quellen.current.get(s.key);
+      if (!q) { fehlt.add(s.datei); continue; }
+      const k = s.key.slice(0, s.key.lastIndexOf("|"));
+      if (!proDatei.has(k)) proDatei.set(k, { original: q.original, ids: new Map() });
+      proDatei.get(k)!.ids.set(s.seite, id);
+    }
+    // Dateien ohne Fragebögen (z. B. nur leere Seiten) trotzdem nicht vergessen
+    for (const q of quellen.current.values()) {
+      const k = q.key.slice(0, q.key.lastIndexOf("|"));
+      if (!proDatei.has(k) && seiten.some((s) => s.key === q.key)) proDatei.set(k, { original: q.original, ids: new Map() });
+    }
+    if (fehlt.size) {
+      setMeldung({ text: `Bitte in Schritt 1 diese Dateien noch einmal auswählen: ${[...fehlt].join(", ")}`, art: "fehler" });
+      return;
+    }
+    setTaetigkeit("Nummerierte PDFs werden erstellt …");
+    let fertig = 0;
+    setFortschritt({ fertig, gesamt: proDatei.size });
+    try {
+      const { pdfNummerieren } = await import("@/lib/nummerieren");
+      for (const { original, ids } of proDatei.values()) {
+        const blob = await pdfNummerieren(original, ids);
+        herunterladen(blob, original.name.replace(/\.[^.]+$/, "") + " nummeriert.pdf");
+        setFortschritt({ fertig: ++fertig, gesamt: proDatei.size });
+        await pause(500);
+      }
+    } catch (e) {
+      setMeldung({ text: "PDF konnte nicht erstellt werden: " + (e instanceof Error ? e.message : e), art: "fehler" });
+    } finally {
+      setTaetigkeit(null);
+      setFortschritt(null);
     }
   }
 
@@ -454,9 +529,22 @@ export default function Startseite() {
             <option key={v.ver} value={v.ver}>{veranstaltungText(v)}</option>
           ))}
         </select>
-        <label htmlFor="start">Erste ID (optional)</label>
+        <label htmlFor="tabelle">Bisherige Eingabetabelle (optional)</label>
+        <p className="leise" style={{ marginTop: 0 }}>
+          Dann werden die neuen Bögen in dieser Tabelle direkt unter den bisherigen eingetragen und die IDs laufen weiter.
+        </p>
+        <input id="tabelle" type="file" accept=".xlsx" disabled={beschaeftigt}
+          onChange={(e) => { tabelleGewaehlt(e.target.files?.[0]); e.target.value = ""; }} />
+        {tabellenStand && (
+          <p>
+            <span className="gut">{tabellenStand.name}: {tabellenStand.boegen} Bögen, höchste ID {idText(tabellenStand.hoechsteId)}.</span>{" "}
+            <button onClick={() => { alteTabelle.current = null; setTabellenStand(null); }}>Nicht verwenden</button>
+          </p>
+        )}
+        <label htmlFor="start">Erste ID</label>
         <input id="start" type="number" min={1} placeholder="z. B. die nächste freie Nummer in der Eingabetabelle"
           value={auftrag.startId} onChange={(e) => aendern((a) => ({ ...a, startId: e.target.value }))} />
+        {hatStart && <p className="leise">Die Bögen bekommen die IDs {idText(startNummer)}, {idText(startNummer + 1)}, … in der Reihenfolge der Seiten.</p>}
         <details style={{ marginTop: 12 }}>
           <summary>Codebuch ({eigenesCodebuch ? "eigenes" : "2026"}, {codebuch.length} Veranstaltungen)</summary>
           <p className="leise">
@@ -535,7 +623,13 @@ export default function Startseite() {
           {modellText && <><br /><span className="leise">Gelesen mit: {modellText}</span></>}
         </p>
         <div className="reihe">
-          <button className="haupt" onClick={excelHerunterladen} disabled={beschaeftigt || !zeilen.length}>Excel herunterladen</button>
+          <button className="haupt" onClick={excelHerunterladen} disabled={beschaeftigt || !zeilen.length}>
+            {tabellenStand ? "Ergänzte Eingabetabelle herunterladen" : "Excel herunterladen"}
+          </button>
+          <button onClick={pdfHerunterladen} disabled={beschaeftigt || !zeilen.length || !hatStart}
+            title={hatStart ? "" : "Dafür in Schritt 1 eine erste ID eintragen oder die bisherige Tabelle laden"}>
+            Nummerierte PDF herunterladen
+          </button>
           {fehlgeschlagen > 0 && !batchLaeuft && (
             <button disabled={beschaeftigt}
               onClick={() => sofortAuswerten(seiten.filter((s) => s.fileId && s.ergebnis && !s.ergebnis.ok))}>
@@ -543,6 +637,9 @@ export default function Startseite() {
             </button>
           )}
         </div>
+        {!hatStart && zeilen.length > 0 && (
+          <p className="leise">Für IDs und die nummerierte PDF in Schritt 1 eine erste ID eintragen oder die bisherige Tabelle laden.</p>
+        )}
         {zeilen.length > 0 && <Vorschau zeilen={zeilen.slice(0, 15)} />}
       </section>
 
