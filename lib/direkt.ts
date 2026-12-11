@@ -4,7 +4,7 @@
 // Bilder bleiben im Arbeitsspeicher und gehen direkt mit der Anfrage mit; kein Sammelauftrag.
 import Anthropic from "@anthropic-ai/sdk";
 import { antwortAuswerten, baueAnfrage } from "./anfrage";
-import { geminiAuswerten, istGemini } from "./gemini";
+import { geminiAuswerten, geminiBatchErgebnisse, geminiBatchStand, geminiBatchStarten, geminiDateiLoeschen, geminiHochladen, istGemini } from "./gemini";
 
 const bilder = new Map<string, string>(); // lokale ID -> Base64-JPEG
 let zaehler = 0;
@@ -74,12 +74,27 @@ export async function direktApi(url: string, init?: RequestInit): Promise<Respon
     if (url === "/api/upload") {
       if (!schluessel()) throw new Error("Bitte zuerst oben den API-Schlüssel eingeben.");
       const bild = (init!.body as FormData).get("bild") as Blob;
+      // Gemini: Bild in Googles Files API legen (bleibt 48 Stunden, nötig für den Sammelauftrag)
+      if (istGemini(modell())) return antwort({ fileId: await geminiHochladen(bild, `seite-${zaehler++}`, schluessel()) });
       const id = `lokal_${Date.now().toString(36)}_${zaehler++}`;
       bilder.set(id, await base64(bild));
       return antwort({ fileId: id });
     }
 
     if (url === "/api/extract") {
+      const m = modell();
+      const geminiDatei = String(body.fileId).startsWith("files/");
+      if (geminiDatei && !istGemini(m)) {
+        return antwort({
+          ok: false,
+          fehler: "Diese Seite wurde für Gemini hochgeladen. Bitte oben ein Gemini-Modell wählen oder neuen Auftrag beginnen.",
+          wiederholbar: false,
+        });
+      }
+      if (geminiDatei) {
+        const { status, ...ergebnis } = await geminiAuswerten({ datei: body.fileId }, m, schluessel(m));
+        return antwort(ergebnis, status ?? 200);
+      }
       const daten = bilder.get(body.fileId);
       if (!daten) {
         return antwort({
@@ -88,9 +103,8 @@ export async function direktApi(url: string, init?: RequestInit): Promise<Respon
           wiederholbar: false,
         });
       }
-      const m = modell();
       if (istGemini(m)) {
-        const { status, ...ergebnis } = await geminiAuswerten(daten, m, schluessel(m));
+        const { status, ...ergebnis } = await geminiAuswerten({ base64: daten }, m, schluessel(m));
         return antwort(ergebnis, status ?? 200);
       }
       try {
@@ -111,8 +125,33 @@ export async function direktApi(url: string, init?: RequestInit): Promise<Respon
     }
 
     if (url === "/api/cleanup") {
-      for (const id of body.fileIds as string[]) bilder.delete(id);
-      return antwort({ geloescht: body.fileIds.length, fehlgeschlagen: 0 });
+      let fehlgeschlagen = 0;
+      for (const id of body.fileIds as string[]) {
+        bilder.delete(id);
+        if (id.startsWith("files/") && !(await geminiDateiLoeschen(id, schluessel("gemini")).catch(() => false))) fehlgeschlagen++;
+      }
+      return antwort({ geloescht: body.fileIds.length - fehlgeschlagen, fehlgeschlagen });
+    }
+
+    // Sammelauftrag (nur Gemini): batchId = "gemini:" + Namen der Teilaufträge
+    if (url === "/api/batch") {
+      const m = modell();
+      const ids = body.fileIds as string[];
+      if (!istGemini(m)) throw new Error("Sammelaufträge gibt es in der Testversion nur mit Gemini.");
+      if (ids.some((id) => !id.startsWith("files/"))) {
+        throw new Error("Einige Seiten wurden nicht für Gemini hochgeladen. Bitte neuen Auftrag beginnen und mit gewähltem Gemini-Modell hochladen.");
+      }
+      const namen = await geminiBatchStarten(ids, m, schluessel(m));
+      return antwort({ batchId: "gemini:" + namen.join(",") });
+    }
+    const batch = url.match(/^\/api\/batch\/([^/]+)(\/results)?$/);
+    if (batch) {
+      const id = decodeURIComponent(batch[1]);
+      if (!id.startsWith("gemini:")) throw new Error("Unbekannter Sammelauftrag.");
+      const namen = id.slice("gemini:".length).split(",");
+      const key = schluessel("gemini");
+      if (batch[2]) return antwort({ ergebnisse: await geminiBatchErgebnisse(namen, key) });
+      return antwort(await geminiBatchStand(namen, key));
     }
 
     return antwort({ fehler: "Unbekannte Anfrage " + url }, 404);
