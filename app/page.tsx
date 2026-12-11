@@ -72,12 +72,6 @@ async function parallel<T>(items: T[], n: number, fn: (x: T) => Promise<void>, s
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Grober Preis pro Bogen bei sofortiger Auswertung; in der Server-Version immer Claude Opus. */
-function centProBogen() {
-  if (!NUR_BROWSER) return 2;
-  return MODELLE.find((m) => m.id === gewaehltesModell())?.cent ?? 2;
-}
-
 function dollar(cent: number) {
   return (cent / 100).toLocaleString("de-DE", { style: "currency", currency: "USD" });
 }
@@ -93,6 +87,11 @@ export default function Startseite() {
   const [fortschritt, setFortschritt] = useState<{ fertig: number; gesamt: number } | null>(null);
   const [meldung, setMeldung] = useState<{ text: string; art: "fehler" | "gut" | "leise" } | null>(null);
   const [speicherVoll, setSpeicherVoll] = useState(false);
+  /** Gewähltes Modell (nur Testversion); bestimmt Kostenschätzung und ob es einen Sammelauftrag gibt. */
+  const [modellWahl, setModellWahl] = useState(MODELLE[0].id);
+  useEffect(() => setModellWahl(gewaehltesModell()), []);
+  const cent = NUR_BROWSER ? MODELLE.find((m) => m.id === modellWahl)?.cent ?? 2 : 2;
+  const mitSammelauftrag = !NUR_BROWSER || istGemini(modellWahl);
   const abbrechen = useRef(false);
 
   // Auftrag aus dem Browser laden (überlebt Neuladen und Schließen des Tabs)
@@ -351,7 +350,7 @@ export default function Startseite() {
   async function bilderLoeschen() {
     const ids = seiten.filter((s) => s.fileId).map((s) => s.fileId!);
     if (!ids.length) return;
-    if (!window.confirm(`${ids.length} hochgeladene Seitenbilder bei Anthropic löschen? Die Ergebnisse bleiben erhalten.`)) return;
+    if (!window.confirm(`${ids.length} hochgeladene Seitenbilder ${NUR_BROWSER ? "" : "bei Anthropic "}löschen? Die Ergebnisse bleiben erhalten.`)) return;
     setTaetigkeit("Bilder werden gelöscht …");
     let fehler = 0;
     for (let i = 0; i < ids.length; i += 200) {
@@ -407,7 +406,7 @@ export default function Startseite() {
         bleibt in diesem Browser gespeichert.
       </p>
 
-      {NUR_BROWSER && <SchluesselKarte />}
+      {NUR_BROWSER && <SchluesselKarte onModell={setModellWahl} />}
 
       {(taetigkeit || meldung) && (
         <div className="karte" role="status">
@@ -513,13 +512,13 @@ export default function Startseite() {
               <div>
                 <h3>Sofort</h3>
                 <p className="leise">Für Tests und kleine Mengen (bis etwa 100 Seiten). Ergebnis nach wenigen Minuten, Fenster offen lassen.</p>
-                <p className="leise">Kosten ca. {dollar(nOffen * centProBogen())} (Erfahrungswert)</p>
+                <p className="leise">Kosten ca. {dollar(nOffen * cent)} (Erfahrungswert)</p>
                 <button className="haupt" onClick={() => sofortAuswerten()} disabled={beschaeftigt || !nOffen}>Sofort auswerten</button>
               </div>
-              {!NUR_BROWSER && <div>
+              {mitSammelauftrag && <div>
                 <h3>Sammelauftrag</h3>
                 <p className="leise">Für große Mengen. Halber Preis, dauert meist unter einer Stunde. Fenster darf geschlossen werden.</p>
-                <p className="leise">Kosten ca. {dollar(nOffen * 1)} (Erfahrungswert)</p>
+                <p className="leise">Kosten ca. {dollar((nOffen * cent) / 2)} (Erfahrungswert)</p>
                 <button className="haupt" onClick={sammelauftragStarten} disabled={beschaeftigt || !nOffen}>Sammelauftrag starten</button>
               </div>}
             </div>
@@ -550,8 +549,9 @@ export default function Startseite() {
       <section className="karte">
         <h2><span className="schritt">5</span> Aufräumen</h2>
         <p className="leise" style={{ marginTop: 0 }}>
-          Die Bilder liegen bei Anthropic und werden nach 7 Tagen automatisch gelöscht. Nach dem Herunterladen kann man
-          sie auch sofort löschen.
+          {NUR_BROWSER
+            ? "Für Gemini hochgeladene Bilder liegen bei Google und werden nach 48 Stunden automatisch gelöscht. Nach dem Herunterladen kann man sie auch sofort löschen."
+            : "Die Bilder liegen bei Anthropic und werden nach 7 Tagen automatisch gelöscht. Nach dem Herunterladen kann man sie auch sofort löschen."}
         </p>
         <div className="reihe">
           <button onClick={bilderLoeschen} disabled={beschaeftigt || batchLaeuft || !hochgeladen}>Bilder jetzt löschen</button>
@@ -562,7 +562,7 @@ export default function Startseite() {
   );
 }
 
-function SchluesselKarte() {
+function SchluesselKarte({ onModell }: { onModell: (m: string) => void }) {
   const [wert, setWert] = useState("");
   const [gespeichert, setGespeichert] = useState(false);
   const [modell, setModell] = useState(MODELLE[0].id);
@@ -581,6 +581,7 @@ function SchluesselKarte() {
         onChange={(e) => {
           const m = e.target.value;
           setModell(m);
+          onModell(m);
           try { localStorage.setItem(MODELL_SPEICHER, m); } catch {}
           setGespeichert(!!schluessel(m));
           setWert("");
